@@ -1,0 +1,102 @@
+import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const base = 'http://127.0.0.1:5173';
+test.use({ actionTimeout: 15_000 });
+
+test('real BOM editing, frozen child explosion, revision comparison and localized mobile view', async ({ page, context }) => {
+  test.setTimeout(180_000);
+  const account = JSON.parse(readFileSync('../backend/tests/.data/browser-account.json', 'utf8'));
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(base + '/admin/');
+  await page.getByLabel('账号', { exact: true }).fill(account.login);
+  await page.getByLabel('密码', { exact: true }).fill(account.password);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page.getByRole('link', { name: /Browser acceptance test/ })).toBeVisible();
+  await Promise.all([page.waitForResponse(r => r.url().endsWith('/auth/preferences') && r.ok()), page.getByRole('button', { name: 'EN', exact: true }).click()]);
+  const headers = { 'X-ERP-Client': 'web' };
+  async function post(path: string, data: object) {
+    const response = await context.request.post(base + '/api/v1' + path, { headers, data });
+    expect(response.status(), path).toBe(200);
+    return response.json();
+  }
+  const suffix = String(Date.now());
+  const uoms = await context.request.get(base + '/api/v1/master/uoms');
+  const pcs = (await uoms.json()).uoms.find((u: { code: string }) => u.code === 'pcs');
+  const prefix = 'BOM-E2E-' + suffix;
+  const top = await post('/master/products', { code: prefix + '-TOP', name: 'Browser assembly', kind: 'finished', uom_id: pcs.id });
+  const semi = await post('/master/products', { code: prefix + '-SEMI', name: 'Browser subassembly', kind: 'semi', uom_id: pcs.id });
+  const raw = await post('/master/products', { code: prefix + '-RAW', name: 'Browser raw material', kind: 'raw', uom_id: pcs.id, standard_cost: '2' });
+  let child = await post('/bom', { code: prefix + '-CHILD', product_id: semi.id, base_qty: '1', uom_id: pcs.id, lines: [{ key: 'raw', product_id: raw.id, qty: '3' }] });
+  child = await post(`/bom/revisions/${child.id}/submit`, { version: child.version });
+  expect(child.status).toBe('published');
+
+  await page.goto(base + '/admin/bom');
+  await expect(page.getByRole('heading', { name: 'Bill of materials', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel('Find product', { exact: true }).fill(prefix);
+  await editor.getByLabel('BOM code', { exact: true }).fill(prefix + '-PARENT');
+  await editor.getByRole('combobox', { name: 'Output product', exact: true }).selectOption(String(top.id));
+  await editor.getByLabel('Base output quantity', { exact: true }).fill('100');
+  await editor.getByRole('combobox', { name: 'Component', exact: true }).selectOption(String(semi.id));
+  await editor.getByLabel('Net component quantity', { exact: true }).fill('20.123456');
+  await editor.getByRole('combobox', { name: 'Locked child revision', exact: true }).selectOption(String(child.id));
+  const savedResponse = page.waitForResponse(r => r.url().endsWith('/bom') && r.request().method() === 'POST');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  const saved = await savedResponse;
+  expect(saved.status()).toBe(200);
+  const parent = await saved.json();
+  expect(parent.lines[0].qty).toBe('20.123456');
+  await expect(page.getByRole('heading', { name: prefix + '-PARENT · R1', exact: true })).toBeVisible();
+  const evidence = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Supporting documents', exact: true }) });
+  await evidence.getByLabel('Upload', { exact: true }).setInputFiles({ name: 'technical-drawing.txt', mimeType: 'text/plain', buffer: Buffer.from('Isolated BOM drawing') });
+  await evidence.locator('button').filter({ hasText: /^Upload$/ }).click();
+  await expect(evidence.getByText('technical-drawing.txt', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Submit for approval', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Derive revision', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+  await expect(evidence.getByLabel('Upload', { exact: true })).toHaveCount(0);
+  await page.getByLabel('Output quantity (base unit) · pcs', { exact: true }).fill('1500');
+  await page.getByRole('button', { name: 'Calculate', exact: true }).click();
+  await expect(page.getByRole('cell', { name: '905.555520', exact: true })).toHaveCount(2);
+  const estimate = page.getByRole('region', { name: 'Standard-cost estimate', exact: true });
+  await expect(estimate.getByText('1811.111040', { exact: true })).toBeVisible();
+  await page.screenshot({ path: 'browser-bom-published-en.png', fullPage: true });
+
+  await post(`/bom/revisions/${child.id}/retire`, { version: child.version, reason: 'Test frozen parent history' });
+  await page.reload();
+  await page.getByLabel('Output quantity (base unit) · pcs', { exact: true }).fill('1500');
+  await page.getByRole('button', { name: 'Calculate', exact: true }).click();
+  await expect(page.getByRole('cell', { name: '905.555520', exact: true })).toHaveCount(2);
+
+  await page.getByRole('button', { name: 'Derive revision', exact: true }).click();
+  await page.getByRole('dialog').getByLabel('Reason', { exact: true }).fill('Change to direct raw requirement');
+  await page.getByRole('dialog').getByRole('button', { name: 'Derive revision', exact: true }).click();
+  await expect(page.getByRole('heading', { name: prefix + '-PARENT · R2', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('dialog').getByRole('combobox', { name: 'Component', exact: true }).selectOption(String(raw.id));
+  await page.getByRole('dialog').getByLabel('Net component quantity', { exact: true }).fill('21');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Compare revision', exact: true }).selectOption(String(parent.id));
+  await expect(page.getByRole('cell', { name: 'changed', exact: true })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Component', exact: true }).selectOption(String(raw.id));
+  await expect(page.getByRole('cell', { name: prefix + '-PARENT', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Submit for approval', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Derive revision', exact: true })).toBeVisible();
+  await page.screenshot({ path: 'browser-bom-revision-en.png', fullPage: true });
+
+  await Promise.all([page.waitForResponse(r => r.url().endsWith('/auth/preferences') && r.ok()), page.getByRole('button', { name: '中文', exact: true }).click()]);
+  await expect(page.getByRole('heading', { name: '原材料展开', exact: true })).toBeVisible();
+  await page.screenshot({ path: 'browser-bom-zh.png', fullPage: true });
+  await Promise.all([page.waitForResponse(r => r.url().endsWith('/auth/preferences') && r.ok()), page.getByRole('button', { name: 'ไทย', exact: true }).click()]);
+  await Promise.all([page.waitForResponse(r => r.url().endsWith('/auth/preferences') && r.ok()), page.getByRole('button', { name: 'ธีมมืด', exact: true }).click()]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('html')).toHaveAttribute('lang', 'th');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: 'browser-bom-mobile-th.png', fullPage: true });
+  expect(errors).toEqual([]);
+});

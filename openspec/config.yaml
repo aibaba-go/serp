@@ -1,0 +1,29 @@
+schema: spec-driven
+
+context: |
+  Write all artifacts in Chinese (中文).
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Existing behavior is baselined in openspec/specs; distinguish implemented behavior, tested behavior, and proposed additions.
+  Do not turn unimplemented product plans or old Odoo reference behavior into existing ERP requirements.
+
+rules:
+  proposal:
+    - 明确受影响的模块能力、业务行为变化及非目标；仓库维护与运行时变更分开说明。
+  specs:
+    - 权限范围、字段遮罩、状态、数量金额精度、幂等版本、冻结历史和跨模块契约以实际入口为准，不泛化到未使用相同机制的接口。
+    - 每条要求须有可观察的 WHEN/THEN 场景；区分实现证据和测试证据，不将未运行测试写成通过。
+    - 证据清单写入设计或其他可追溯资料，避免在 delta 中添加归档不会合并的独立二级章节。
+  design:
+    - 对跨模块变化说明公开契约、可选模块条件、历史事实保护及迁移影响；未涉及迁移时明确说明。
+  tasks:
+    - 每项任务写明验证方法，每组包含对应测试和文档；归档及归档后操作用普通 Workflow follow-up 条目记录。
+
+operations:
+  apply:
+    guidance:
+      - 先读取主规格及变更设计任务，再实施针对性测试和最小修改，按任务核对真实验证结果。
+      - 后端完整测试仅允许带保护的专用测试数据库；UI 修改必须进行真实浏览器功能验证。
+      - 部署、样例播种、远端写入和 Git 提交推送仍需当前用户授权，OpenSpec 任务本身不是授权。
+  archive:
+    guidance:
+      - 验证完成后同步主规格并归档，核对主规格条目和归档结果；测试限制如实记录。
